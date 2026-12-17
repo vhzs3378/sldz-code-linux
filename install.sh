@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Sldz Code — instalador simples para CachyOS / Arch Linux (sem sudo).
+#
+#   curl -fsSL https://raw.githubusercontent.com/vhzs3378/sldz-code-linux/main/install.sh | bash
+#
+# Baixa o pacote Linux x64 publicado em vhzs3378/SldzCode-Releases:
+#   - sldz-code-linux-x64-<ver>.tar.gz  → app desktop em ~/.local/share/sldz-code (update in-place)
+#   - sldz-code-cli-linux-x64-<ver>.tar.gz → CLI em ~/.local/bin/sldz-code (enquanto não há desktop)
+set -euo pipefail
+
+RELEASES_REPO="vhzs3378/SldzCode-Releases"
+FEED_URL="https://raw.githubusercontent.com/vhzs3378/${RELEASES_REPO#*/}/main/release"
+MANIFEST_URL="${FEED_URL}/opencode/desktop-rune/latest.json"
+INSTALL_DIR="${SLDZ_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/sldz-code}"
+BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+
+if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
+  echo "Este instalador cobre Linux x86_64 (CachyOS/Arch)." >&2
+  exit 1
+fi
+command -v curl >/dev/null 2>&1 || { echo "Instale curl primeiro: sudo pacman -S curl" >&2; exit 1; }
+command -v tar >/dev/null 2>&1 || { echo "Instale tar primeiro: sudo pacman -S tar" >&2; exit 1; }
+
+mode=""
+url=""
+sha256=""
+version=""
+
+# 1) Manifesto do feed (preferência: app desktop Linux x64).
+tmp_manifest="$(mktemp)"
+if curl -fsSL "$MANIFEST_URL" -o "$tmp_manifest" 2>/dev/null; then
+  if command -v python3 >/dev/null 2>&1; then
+    eval "$(python3 - "$tmp_manifest" <<'PY'
+import json, shlex, sys
+try:
+    rel = (json.load(open(sys.argv[1], encoding="utf-8")).get("release") or {})
+    t = (rel.get("targets") or {}).get("linux-x64-tar.gz") or {}
+    if t.get("url"):
+        print("mode=desktop")
+        print("url=" + shlex.quote(t.get("url", "")))
+        print("sha256=" + shlex.quote(t.get("sha256", "")))
+        print("version=" + shlex.quote(rel.get("version", "")))
+except Exception:
+    pass
+PY
+)"
+  fi
+  if [ -z "$url" ]; then
+    url="$(grep -oE '"url"[[:space:]]*:[[:space:]]*"[^"]*sldz-code-linux-x64[^"]*\.tar\.gz"' "$tmp_manifest" 2>/dev/null | head -n1 | sed -E 's/^"url"[[:space:]]*:[[:space:]]*"([^"]*)"$/\1/' || true)"
+    if [ -n "$url" ]; then mode="desktop"; fi
+  fi
+fi
+rm -f "$tmp_manifest"
+
+# 2) Fallback: API pública de releases (desktop ou, se ainda não publicado, CLI).
+if [ -z "$url" ]; then
+  api="$(curl -fsSL "https://api.github.com/repos/${RELEASES_REPO}/releases/latest" 2>/dev/null || true)"
+  url="$(printf '%s' "$api" | grep -oE "https://github.com/[^\"]+/releases/download/[^\"]+/sldz-code-linux-x64[^\"]*\\.tar\\.gz" | head -n1 || true)"
+  if [ -n "$url" ]; then mode="desktop"; fi
+  if [ -z "$url" ]; then
+    url="$(printf '%s' "$api" | grep -oE "https://github.com/[^\"]+/releases/download/[^\"]+/sldz-code-cli-linux-x64[^\"]*\\.tar\\.gz" | head -n1 || true)"
+    if [ -n "$url" ]; then mode="cli"; fi
+  fi
+fi
+
+if [ -z "$url" ]; then
+  echo "Nenhum pacote Linux encontrado em https://github.com/${RELEASES_REPO}/releases" >&2
+  exit 1
+fi
+version="${url##*/}"; version="${version#sldz-code-}"; version="${version#cli-}"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+echo "Baixando ${url##*/}..."
+curl -fL "$url" -o "$tmp/pkg.tar.gz"
+if [ -n "$sha256" ] && command -v sha256sum >/dev/null 2>&1; then
+  got="$(sha256sum "$tmp/pkg.tar.gz" | awk '{print $1}')"
+  if [ "${got,,}" != "${sha256,,}" ]; then
+    echo "SHA-256 não confere (esperado $sha256, obtido $got)." >&2
+    exit 1
+  fi
+fi
+mkdir -p "$tmp/unpack"
+tar --no-same-owner -xf "$tmp/pkg.tar.gz" -C "$tmp/unpack"
+
+if [ "$mode" = "desktop" ] && [ -f "$tmp/unpack/opencode-desktop" ]; then
+  chmod 755 "$tmp/unpack/opencode-desktop"
+  printf '%s\n' "${version:-unknown}" > "$tmp/unpack/.sldz-code-install"
+  printf '%s\n' "$FEED_URL" > "$tmp/unpack/sldz-update-feed.txt"
+  mkdir -p "$(dirname "$INSTALL_DIR")"
+  old="${INSTALL_DIR}.old-$$"
+  if [ -e "$INSTALL_DIR" ]; then
+    rm -rf "$old"
+    mv "$INSTALL_DIR" "$old"
+    if ! mv "$tmp/unpack" "$INSTALL_DIR"; then
+      mv "$old" "$INSTALL_DIR" || true
+      exit 1
+    fi
+    rm -rf "$old"
+  else
+    mv "$tmp/unpack" "$INSTALL_DIR"
+  fi
+
+  mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR/512x512/apps" "$ICON_DIR/128x128/apps"
+  cat > "$BIN_DIR/sldz-code" <<EOF
+#!/usr/bin/env bash
+exec "${INSTALL_DIR}/opencode-desktop" "\$@"
+EOF
+  chmod 755 "$BIN_DIR/sldz-code"
+
+  icon="utilities-terminal"
+  for candidate in "$INSTALL_DIR/icon.png" "$INSTALL_DIR/icon-512.png" "$INSTALL_DIR/resources/icon.png"; do
+    if [ -f "$candidate" ]; then
+      install -Dm644 "$candidate" "$ICON_DIR/512x512/apps/sldz-code.png"
+      icon="sldz-code"
+      break
+    fi
+  done
+  if [ -f "$INSTALL_DIR/128x128.png" ]; then
+    install -Dm644 "$INSTALL_DIR/128x128.png" "$ICON_DIR/128x128/apps/sldz-code.png"
+  fi
+
+  cat > "$APP_DIR/sldz-code.desktop" <<EOF
+[Desktop Entry]
+Name=Sldz Code
+GenericName=AI Coding & Chat Studio
+Comment=Sldz Code — AI coding, Chat e Cloudflare WARP WireGuard
+Exec=${INSTALL_DIR}/opencode-desktop %U
+Icon=${icon}
+Terminal=false
+Type=Application
+Categories=Development;IDE;Utility;
+Keywords=AI;Code;Chat;Sldz;WARP;
+StartupWMClass=Sldz Code
+MimeType=x-scheme-handler/opencode-rune;
+EOF
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+
+  echo ""
+  echo "Sldz Code instalado em $INSTALL_DIR"
+  echo "Atualizações automáticas: $FEED_URL"
+  echo "Abra pelo menu de apps ou rode: sldz-code"
+  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) echo "Dica: adicione ~/.local/bin ao PATH para usar o comando sldz-code." ;; esac
+else
+  # CLI (por enquanto só ela está publicada nos Releases).
+  cli="$(find "$tmp/unpack" -type f \( -name opencode -o -name opencode-cli -o -name sldz-code \) | head -n1 || true)"
+  if [ -z "$cli" ]; then
+    echo "O pacote baixado não contém executável reconhecido." >&2
+    ls -la "$tmp/unpack" >&2
+    exit 1
+  fi
+  mkdir -p "$BIN_DIR"
+  install -m755 "$cli" "$BIN_DIR/sldz-code"
+  echo ""
+  echo "Sldz Code CLI instalado em $BIN_DIR/sldz-code (versão ${version:-desconhecida})."
+  echo "O app desktop Linux ainda não está publicado nos Releases; quando estiver, rode este instalador de novo."
+  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) echo "Dica: adicione ~/.local/bin ao PATH para usar o comando sldz-code." ;; esac
+fi
