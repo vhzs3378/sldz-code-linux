@@ -49,6 +49,35 @@ ensure_pacman_pkg() {
   fi
 }
 
+pkg_installed() { have pacman && pacman -Qq "$1" >/dev/null 2>&1; }
+
+# Bibliotecas que o binário Rune carrega em runtime (o CI instala os -dev equivalentes no build).
+ensure_lib() {
+  local pkg="$1"
+  if pkg_installed "$pkg"; then
+    echo "  [ok] $pkg"
+    return 0
+  fi
+  if [ "${SLDZ_SKIP_DEPS:-0}" = "1" ] || ! have pacman; then
+    echo "  [--] $pkg ausente (instale: sudo pacman -S $pkg)"
+    return 0
+  fi
+  echo "  [..] $pkg ausente — instalando..."
+  if sudo pacman -S --needed --noconfirm "$pkg" >/dev/null 2>&1; then
+    echo "  [ok] $pkg instalado"
+  else
+    echo "  [!!] falha ao instalar $pkg (instale manualmente: sudo pacman -S $pkg)"
+  fi
+}
+
+ensure_desktop_runtime() {
+  echo ""
+  echo "Verificando bibliotecas do app desktop..."
+  for pkg in fontconfig libxkbcommon wayland libxcb vulkan-icd-loader; do
+    ensure_lib "$pkg"
+  done
+}
+
 ensure_wireproxy() {
   local target="$INSTALL_DIR/resources/bin/wireproxy-linux-x64"
   if [ -x "$target" ] || have wireproxy; then
@@ -151,7 +180,13 @@ if [ -z "$url" ]; then
   echo "Nenhum pacote Linux encontrado em https://github.com/${RELEASES_REPO}/releases" >&2
   exit 1
 fi
-version="${url##*/}"; version="${version#sldz-code-}"; version="${version#cli-}"
+if [ -z "$version" ]; then
+  version="${url##*/}"
+  version="${version#sldz-code-}"
+  version="${version#cli-}"
+  version="${version#linux-x64-}"
+  version="${version%.tar.gz}"
+fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -221,6 +256,7 @@ MimeType=x-scheme-handler/opencode-rune;
 EOF
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 
+  ensure_desktop_runtime
   ensure_ip_tools
 
   echo ""
