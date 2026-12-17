@@ -25,6 +25,17 @@ command -v tar >/dev/null 2>&1 || { echo "Instale tar primeiro: sudo pacman -S t
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+path_tip() {
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) return 0 ;;
+  esac
+  case "$(basename "${SHELL:-bash}")" in
+    fish) echo "Dica: fish_add_path $BIN_DIR" ;;
+    zsh) echo "Dica: echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.zshrc && source ~/.zshrc" ;;
+    *) echo "Dica: echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc && source ~/.bashrc" ;;
+  esac
+}
+
 # ---- Sistema de troca de IP: detecta e instala o que falta (sem quebrar o app) ----
 # Modos do app e dependências no Linux:
 #   - WARP embutido  → resources/bin/wireproxy-linux-x64 (baixado abaixo se faltar)
@@ -263,7 +274,7 @@ EOF
   echo "Sldz Code instalado em $INSTALL_DIR"
   echo "Atualizações automáticas: $FEED_URL"
   echo "Abra pelo menu de apps ou rode: sldz-code"
-  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) echo "Dica: adicione ~/.local/bin ao PATH para usar o comando sldz-code." ;; esac
+  path_tip
 else
   # CLI (por enquanto só ela está publicada nos Releases).
   cli="$(find "$tmp/unpack" -type f \( -name opencode -o -name opencode-cli -o -name sldz-code \) | head -n1 || true)"
@@ -277,5 +288,5 @@ else
   echo ""
   echo "Sldz Code CLI instalado em $BIN_DIR/sldz-code (versão ${version:-desconhecida})."
   echo "O app desktop Linux ainda não está publicado nos Releases; quando estiver, rode este instalador de novo."
-  case ":$PATH:" in *":$BIN_DIR:"*) ;; *) echo "Dica: adicione ~/.local/bin ao PATH para usar o comando sldz-code." ;; esac
+  path_tip
 fi
