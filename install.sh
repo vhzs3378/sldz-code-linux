@@ -233,11 +233,18 @@ if [ "$mode" = "desktop" ] && [ -f "$tmp/unpack/opencode-desktop" ]; then
   fi
 
   mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR/512x512/apps" "$ICON_DIR/128x128/apps"
-  cat > "$BIN_DIR/sldz-code" <<EOF
+  # Write the launcher aside and rename it into place: opening the installed path for write
+  # fails with ETXTBSY ("text file busy") while an older sldz-code process is still running,
+  # and rename(2) replaces it cleanly regardless.
+  cat > "$tmp/launcher" <<EOF
 #!/usr/bin/env bash
 exec "${INSTALL_DIR}/opencode-desktop" "\$@"
 EOF
-  chmod 755 "$BIN_DIR/sldz-code"
+  chmod 755 "$tmp/launcher"
+  mv -f "$tmp/launcher" "$BIN_DIR/sldz-code" 2>/dev/null || {
+    rm -f "$BIN_DIR/sldz-code"
+    cp "$tmp/launcher" "$BIN_DIR/sldz-code" && chmod 755 "$BIN_DIR/sldz-code"
+  }
 
   icon="utilities-terminal"
   for candidate in "$INSTALL_DIR/icon.png" "$INSTALL_DIR/icon-512.png" "$INSTALL_DIR/resources/icon.png"; do
@@ -284,7 +291,11 @@ else
     exit 1
   fi
   mkdir -p "$BIN_DIR"
-  install -m755 "$cli" "$BIN_DIR/sldz-code"
+  install -m755 "$cli" "$tmp/sldz-cli"
+  mv -f "$tmp/sldz-cli" "$BIN_DIR/sldz-code" 2>/dev/null || {
+    rm -f "$BIN_DIR/sldz-code"
+    cp "$tmp/sldz-cli" "$BIN_DIR/sldz-code" && chmod 755 "$BIN_DIR/sldz-code"
+  }
   echo ""
   echo "Sldz Code CLI instalado em $BIN_DIR/sldz-code (versão ${version:-desconhecida})."
   echo "O app desktop Linux ainda não está publicado nos Releases; quando estiver, rode este instalador de novo."
