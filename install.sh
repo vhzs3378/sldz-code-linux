@@ -23,6 +23,88 @@ fi
 command -v curl >/dev/null 2>&1 || { echo "Instale curl primeiro: sudo pacman -S curl" >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo "Instale tar primeiro: sudo pacman -S tar" >&2; exit 1; }
 
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---- Sistema de troca de IP: detecta e instala o que falta (sem quebrar o app) ----
+# Modos do app e dependências no Linux:
+#   - WARP embutido  → resources/bin/wireproxy-linux-x64 (baixado abaixo se faltar)
+#   - Cloudflare app → warp-cli (cloudflare-warp-bin, AUR; opcional, o embutido cobre)
+#   - WireGuard      → wg / wg-quick (wireguard-tools)
+#   - Tor            → tor
+ensure_pacman_pkg() {
+  local label="$1" bin="$2" pkg="$3"
+  if have "$bin"; then
+    echo "  [ok] $label ($bin)"
+    return 0
+  fi
+  if [ "${SLDZ_SKIP_DEPS:-0}" = "1" ] || ! have pacman; then
+    echo "  [--] $label ausente (instale: sudo pacman -S $pkg)"
+    return 0
+  fi
+  echo "  [..] $label ausente — instalando $pkg via pacman..."
+  if sudo pacman -S --needed --noconfirm "$pkg" >/dev/null 2>&1; then
+    echo "  [ok] $pkg instalado"
+  else
+    echo "  [!!] não deu pra instalar $pkg (sudo/rede?). Instale manualmente: sudo pacman -S $pkg"
+  fi
+}
+
+ensure_wireproxy() {
+  local target="$INSTALL_DIR/resources/bin/wireproxy-linux-x64"
+  if [ -x "$target" ] || have wireproxy; then
+    echo "  [ok] wireproxy (WARP embutido)"
+    return 0
+  fi
+  echo "  [..] wireproxy ausente — baixando WARP embutido..."
+  mkdir -p "$(dirname "$target")"
+  local tmp; tmp="$(mktemp -d)"
+  if curl -fsSL "https://github.com/whyvl/wireproxy/releases/download/v1.0.9/wireproxy_linux_amd64.tar.gz" | tar -xz -C "$tmp" 2>/dev/null && [ -f "$tmp/wireproxy" ]; then
+    install -m755 "$tmp/wireproxy" "$target"
+    echo "  [ok] wireproxy instalado em $target"
+  else
+    echo "  [!!] falha ao baixar wireproxy; o modo WARP embutido pode ficar indisponível"
+  fi
+  rm -rf "$tmp"
+}
+
+ensure_aur_warp() {
+  if have warp-cli; then
+    echo "  [ok] Cloudflare WARP client (warp-cli)"
+    return 0
+  fi
+  if [ "${SLDZ_SKIP_DEPS:-0}" = "1" ] || [ "${SLDZ_INSTALL_WARP_CLIENT:-auto}" = "0" ]; then
+    echo "  [--] Cloudflare WARP client ausente (o WARP embutido via wireproxy funciona sem ele)"
+    return 0
+  fi
+  local helper=""
+  for h in paru yay; do
+    if have "$h"; then helper="$h"; break; fi
+  done
+  if [ -z "$helper" ]; then
+    echo "  [--] Cloudflare WARP client ausente (sem paru/yay; WARP embutido via wireproxy cobre)"
+    return 0
+  fi
+  echo "  [..] Cloudflare WARP client ausente — instalando cloudflare-warp-bin via $helper..."
+  if "$helper" -S --needed --noconfirm cloudflare-warp-bin >/dev/null 2>&1; then
+    echo "  [ok] cloudflare-warp-bin instalado"
+  else
+    echo "  [!!] falha ao instalar cloudflare-warp-bin (WARP embutido via wireproxy continua funcionando)"
+  fi
+}
+
+ensure_ip_tools() {
+  echo ""
+  echo "Verificando dependências do sistema de troca de IP (WARP / WireGuard / Tor)..."
+  ensure_pacman_pkg "WireGuard" "wg" "wireguard-tools"
+  ensure_pacman_pkg "Tor" "tor" "tor"
+  ensure_wireproxy
+  ensure_aur_warp
+  if have warp-cli && have systemctl && systemctl list-unit-files 2>/dev/null | grep -q '^warp-svc'; then
+    systemctl is-active --quiet warp-svc 2>/dev/null || sudo systemctl enable --now warp-svc >/dev/null 2>&1 || true
+  fi
+  echo "Dependências do trocador de IP verificadas."
+}
+
 mode=""
 url=""
 sha256=""
@@ -138,6 +220,8 @@ StartupWMClass=Sldz Code
 MimeType=x-scheme-handler/opencode-rune;
 EOF
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+
+  ensure_ip_tools
 
   echo ""
   echo "Sldz Code instalado em $INSTALL_DIR"
